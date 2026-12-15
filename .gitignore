@@ -32,3 +32,4 @@ results/full25/*
 !results/cvz/
 results/cvz/*
 !results/cvz/*.csv
+!results/rev/

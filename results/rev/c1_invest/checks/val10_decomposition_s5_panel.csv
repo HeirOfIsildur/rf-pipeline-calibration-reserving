@@ -1,0 +1,9 @@
+config,total,dy2_6,dy7_10,h1,h2,h3
+per_dy__log1p__two_stage,5.5,155.6,-135.5,-2.2,131.0,-21.6
+single_model__log1p__two_stage,172.5,315.7,310.8,15.9,185.7,294.1
+per_dy__raw__two_stage,59.4,314.0,-98.3,19.2,209.1,51.8
+per_dy__raw__include_zeros,64.0,313.1,-80.7,21.5,214.5,58.1
+single_model__raw__two_stage,179.3,310.9,340.4,22.2,203.9,298.2
+single_model__raw__include_zeros,210.7,328.4,436.8,31.1,237.7,346.9
+single_model__log1p__include_zeros,1.1,4.2,-0.1,-59.0,-0.9,49.5
+per_dy__log1p__include_zeros,-78.8,-136.0,-150.2,-77.8,-55.9,-85.7

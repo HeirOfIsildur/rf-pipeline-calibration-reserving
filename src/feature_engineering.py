@@ -34,6 +34,11 @@ import os
 import numpy as np
 import src.config as cfg
 
+MASK_TYPE_UNPAID = os.environ.get("RESERVING_MASK_TYPE_UNPAID", "0") == "1"
+# never-paid restoration, type known from notification (Dec 2026): claims without a recorded type get no type indicator and
+# are calibrated with Material (the missing type occurs only for never-paid claims and may not act as a type of its own)
+UNSPEC_AS_MATERIAL = os.environ.get("RESERVING_UNSPEC_AS_MATERIAL", "0") == "1"
+
 # Columns that must NEVER be used as model features (future leakage / ground truth).
 _FORBIDDEN_FEATURES = frozenset(
     {
@@ -144,6 +149,11 @@ def engineer_features(claim_dy, transactions_obs):
             col = f"type_{ct}"
             df[col] = (df["claim_type"] == ct).astype(int)
             claim_type_cols.append(col)
+        # reported claims without a recorded type (only in the never-paid robustness data, Dec 2026): own indicator,
+        # so that they are not pooled with the Material baseline
+        if ((df["claim_type"] == "Unspecified").any() and not UNSPEC_AS_MATERIAL) or MASK_TYPE_UNPAID:
+            df["type_Unspecified"] = (df["claim_type"] == "Unspecified").astype(int)
+            claim_type_cols.append("type_Unspecified")
 
     # -------------------------------------------------------------------
     # 1d. GABRIELLI DATA: cc, AQ, age, inj_part features (if present)
@@ -187,6 +197,10 @@ def engineer_features(claim_dy, transactions_obs):
     # -------------------------------------------------------------------
     df["log_cum_paid_prior"] = np.log1p(df["cum_paid_prior"])
     df["has_prior_payments"] = (df["cum_paid_prior"] > 0).astype(int)
+    if has_claim_type and MASK_TYPE_UNPAID:
+        mask_type_unpaid(df)
+    elif has_claim_type and UNSPEC_AS_MATERIAL:
+        df["calib_type"] = df["claim_type"].astype(str).replace({"Unspecified": "Material"})
 
     # Deferred claim-feature interaction (needs cum_paid_prior)
     if has_claim_features:
@@ -354,6 +368,12 @@ def engineer_features(claim_dy, transactions_obs):
     if has_gabrielli_features:
         feature_cols.extend(gabrielli_feature_cols)
 
+    # Case-reserve features (RESERVING_CASE_RESERVE=1 and reserves_individual.csv in the data directory)
+    if os.environ.get("RESERVING_CASE_RESERVE") == "1":
+        df = _add_case_reserve_features(df)
+        feature_cols.extend(CASE_RESERVE_FEATURES)
+        print(f"RESERVING_CASE_RESERVE=1: {len(CASE_RESERVE_FEATURES)} case-reserve features added")
+
     # --- Guard rail: ensure no forbidden columns leaked into features ---
     leaked = _FORBIDDEN_FEATURES.intersection(feature_cols)
     assert not leaked, (
@@ -378,6 +398,14 @@ def engineer_features(claim_dy, transactions_obs):
         feature_cols = [c for c in feature_cols if c not in ay_cols]
         feature_cols_per_dy = [c for c in feature_cols_per_dy if c not in ay_cols]
         print("RESERVING_EXCLUDE_AY_FEATURES=1: accident_year, occurrence_period and occurrence_month removed from the features")
+
+    # Ablation (EAJ revision, Dec 2026): forests without the individual payment history, the forest analogue of the
+    # GLM without history; drops every history feature and every interaction built on one.
+    if os.environ.get("RESERVING_EXCLUDE_HISTORY") == "1":
+        hist_cols = set(HISTORY_FEATURES) | {"dev_lag_x_cum_paid", "log_cum_paid_x_dev_lag", "velocity_x_dev_lag"}
+        feature_cols = [c for c in feature_cols if c not in hist_cols]
+        feature_cols_per_dy = [c for c in feature_cols_per_dy if c not in hist_cols]
+        print(f"RESERVING_EXCLUDE_HISTORY=1: payment-history features removed; remaining: {feature_cols}")
 
     print(
         f"Engineered {len(feature_cols)} features (single_model), "
@@ -408,6 +436,47 @@ HISTORY_FEATURES = [
     "std_dy_payments_prior", "legal_x_cum_paid",  # last one: hostile data only
 ]
 
+# Case-reserve features (insurer's outstanding case reserve), known at the end of the development year before the
+# target and never later than the valuation date; they are history features and are frozen with the rest.
+CASE_RESERVE_FEATURES = [
+    "case_reserve_prior", "log_case_reserve_prior", "claim_open_prior", "reserve_change_prev_dy",
+    "max_case_reserve_prior", "log_incurred_prior", "reserve_share_of_incurred",
+]
+HISTORY_FEATURES = HISTORY_FEATURES + CASE_RESERVE_FEATURES
+
+
+def _add_case_reserve_features(df):
+    """
+    Outstanding case reserve at the end of calendar period t = min(accident_year + dev_lag - 2, I): the end of the
+    development year before the target, capped at the valuation date I, so that no reserve movement after the
+    valuation date is used.  For dev_lag = 1 (t before the accident year) all features are zero.
+    """
+    I = cfg.MAX_ACCIDENT_YEAR
+    r = pd.read_csv(os.path.join(cfg.DATA_DIR, "reserves_individual.csv"))
+    r = r[(r["payment_period"] <= I) & r["claim_no"].isin(df["claim_no"].unique())]
+    wide = (r.pivot_table(index="claim_no", columns="payment_period", values="reserve_change", aggfunc="sum")
+            .reindex(columns=range(1, I + 1)).fillna(0.0).cumsum(axis=1).clip(lower=0.0))
+    wide[0] = 0.0
+    wide = wide[sorted(wide.columns)]
+    run_max = wide.cummax(axis=1)
+    t = np.minimum(df["accident_year"].to_numpy() + df["dev_lag"].to_numpy() - 2, I)
+    t = np.where(t < df["accident_year"].to_numpy(), 0, t)  # before the end of the accident year: nothing known
+    pos = pd.Index(wide.index).get_indexer(df["claim_no"])
+    has = pos >= 0
+    W, M = wide.to_numpy(), run_max.to_numpy()
+    cur = np.where(has, W[np.where(has, pos, 0), t], 0.0)
+    prev = np.where(has, W[np.where(has, pos, 0), np.maximum(t - 1, 0)], 0.0)
+    df = df.copy()
+    df["case_reserve_prior"] = cur
+    df["log_case_reserve_prior"] = np.log1p(cur)
+    df["claim_open_prior"] = (cur > 1.0).astype(int)
+    df["reserve_change_prev_dy"] = cur - prev
+    df["max_case_reserve_prior"] = np.where(has, M[np.where(has, pos, 0), t], 0.0)
+    incurred = df["cum_paid_prior"].to_numpy() + cur
+    df["log_incurred_prior"] = np.log1p(incurred)
+    df["reserve_share_of_incurred"] = cur / (incurred + 1.0)
+    return df
+
 
 def horizon_shifted_features(df, h):
     """
@@ -431,7 +500,24 @@ def horizon_shifted_features(df, h):
     out["log_cum_paid_x_dev_lag"] = out["log_cum_paid_prior"] * out["dev_lag"]
     out["velocity_x_dev_lag"] = out["payment_velocity"] * out["dev_lag"]
     # (notidel_x_dev_lag has no history component and is already correct)
+    if MASK_TYPE_UNPAID and "claim_type" in out.columns:
+        mask_type_unpaid(out)
     return out
+
+
+def mask_type_unpaid(df):
+    """RESERVING_MASK_TYPE_UNPAID=1 (EAJ revision, Dec 2026; referee check of the never-paid restoration).  The claim
+    type 'Unspecified' occurs only for reported claims that were never paid, so a type indicator would mark them with
+    hindsight.  One rule for every claim instead: a cell whose history (as seen by its features) contains no payment
+    carries no claim type -- type indicators 0, type_Unspecified 1, calibration group 'Unknown' -- whether or not the
+    claim pays later.  The recorded claim_type is kept for scoring by type.  In place; uses cum_paid_prior."""
+    m = (df["cum_paid_prior"].astype(float) <= 0).values
+    for c in ("type_Bodily", "type_Technical", "type_Annuity"):
+        if c in df.columns:
+            df.loc[m, c] = 0
+    df["type_Unspecified"] = m.astype(int)
+    df["calib_type"] = np.where(m, "Unknown", df["claim_type"].astype(str))
+    return df
 
 
 # ===================================================================

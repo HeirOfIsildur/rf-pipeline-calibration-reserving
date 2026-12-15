@@ -82,6 +82,23 @@ def ibnr_panels(df: pd.DataFrame) -> list[str]:
     return paths
 
 
+def cohort_cl_by_ay() -> tuple[dict, dict]:
+    """Next-year and run-off projections of the report-cohort-consistent chain ladder per accident year
+    (main-text Section 5.1; tools/cohort_cl.py), the like-for-like benchmark for the RBNS truth."""
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import cohort_cl as cc
+    import cohort_cl_by_h as cb
+    _, txn = cc.load()
+    pay = cc.pick_payment_column(txn)
+    ny, ro = {}, {}
+    for a in range(2, cc.I + 1):
+        cum = cc.observed_cumulative(cc.square(txn, pay, txn.report_dy <= cc.I - a + 1))
+        inc = cb.projected_increments(cum, cc.cl_factors(cum), a)
+        ny[a] = inc.get(cc.I - a + 2, 0.0)
+        ro[a] = sum(inc.values())
+    return ny, ro
+
+
 def violin_panels() -> list[str]:
     import plot_violin  # the v1 script; only its cache loader is used
 
@@ -97,8 +114,11 @@ def violin_panels() -> list[str]:
         total_ult += ult[ay]
     true_ny = sum(cache["true_next_year"].get(ay, 0.0) for ay in ny)
     true_ult = sum(cache["true_ultimate"].get(ay, 0.0) for ay in all_ays)
-    cl_ny = sum(cache["cl_next_year"].get(ay, 0.0) for ay in ny)
-    cl_ult = sum(cache["cl_reserves"].get(ay, 0.0) for ay in all_ays)
+    # Reference line: the report-cohort-consistent chain ladder (15 Dec 2026; the cache's standard chain ladder
+    # projects RBNS + IBNR and is not like-for-like with the RBNS truth, main-text Section 5.1).
+    coh_ny, coh_ro = cohort_cl_by_ay()
+    cl_ny = sum(coh_ny.get(ay, 0.0) for ay in ny)
+    cl_ult = sum(coh_ro.get(ay, 0.0) for ay in all_ays)
     specs = [
         (total_ny, true_ny, cl_ny, cache.get("total_rf_calib_ny"), "violin_aggregate_next_year.pdf"),
         (total_ult, true_ult, cl_ult, cache["total_rf_calib_ult"], "violin_aggregate_ultimate.pdf"),
@@ -120,11 +140,13 @@ def violin_panels() -> list[str]:
             ax.hlines(rf_val, lo, hi, colors="#ff7f0e", linewidths=2.5, zorder=5,
                       label=f"RF calibrated ({rf_val/1e6:,.0f}M)")
         ax.hlines(cl_val, lo, hi, colors="#d62728", linewidths=2.5, linestyles="--", zorder=5,
-                  label=f"CL ({cl_val/1e6:,.0f}M)")
+                  label=f"Cohort-consistent CL ({cl_val/1e6:,.0f}M)")
         ax.set_ylabel("Reserve (millions)", fontsize=14)
         ax.yaxis.set_major_formatter(mticker.FuncFormatter(lambda v, p: f"{v/1e6:,.0f}"))
         ax.set_xticks([]); ax.grid(axis="y", alpha=0.3, linestyle=":"); ax.tick_params(axis="y", labelsize=15)
-        ax.legend(fontsize=11, loc="upper right", bbox_to_anchor=(1, 0.85))
+        y0, y1 = ax.get_ylim()
+        ax.set_ylim(y0, y1 + 0.45 * (y1 - y0))  # headroom so that the legend does not cover the draws
+        ax.legend(fontsize=11, loc="upper right")
         fig.tight_layout()
         p = os.path.join(FIG_DIR, fname); fig.savefig(p, dpi=150, bbox_inches="tight"); plt.close(fig)
         paths.append(p)
@@ -142,7 +164,8 @@ def violin_panels() -> list[str]:
 def main() -> None:
     os.makedirs(FIG_DIR, exist_ok=True)
     df = pd.read_csv(os.path.join(RESULTS, "v1_ibnr_restated.csv"))
-    for p in ibnr_panels(df) + violin_panels():
+    panels = violin_panels() if "--violin-only" in sys.argv else ibnr_panels(df) + violin_panels()
+    for p in panels:
         print("  Saved:", p)
 
 

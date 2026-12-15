@@ -712,13 +712,19 @@ def compute_calibration_record(
             if key in cv_params:
                 cv_params[key] = min(cv_params[key], cap)
 
-    if accident_years is not None:
-        n_groups = len(np.unique(accident_years))
+    # Fold groups: accident years (default, first submission) or claims (RESERVING_CALIB_GROUP=claim; EAJ revision
+    # check, 11 Nov 2026).  The prediction cells belong to accident years and claims whose earlier cells are in the
+    # training data, so leave-accident-year-out folds make the held-out cells harder than the cells to be predicted.
+    fold_groups = accident_years
+    if os.environ.get("RESERVING_CALIB_GROUP") == "claim" and claim_ids is not None:
+        fold_groups = claim_ids
+    if fold_groups is not None:
+        n_groups = len(np.unique(fold_groups))
         effective_folds = min(n_folds, n_groups)
         if effective_folds < 2:
             return None
         kf = GroupKFold(n_splits=effective_folds)
-        split_iter = kf.split(X, y, groups=accident_years)
+        split_iter = kf.split(X, y, groups=fold_groups)
     else:
         effective_folds = n_folds
         kf = KFold(n_splits=n_folds, shuffle=False)

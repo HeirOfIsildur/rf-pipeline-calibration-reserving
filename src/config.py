@@ -11,7 +11,10 @@ from itertools import product
 # Paths
 # ---------------------------------------------------------------------------
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA_DIR = os.path.join(BASE_DIR, "data", "converted")
+# RESERVING_DATA_DIR points the annual pipeline at another converted data set (e.g. a shifted ten-year window,
+# data/windows/w5); read at import time so that joblib/loky workers see it too.
+DATA_DIR_ANNUAL = os.environ.get("RESERVING_DATA_DIR") or os.path.join(BASE_DIR, "data", "converted")
+DATA_DIR = DATA_DIR_ANNUAL
 DATA_DIR_QUARTERLY = os.path.join(BASE_DIR, "data", "converted_quarterly")
 RESULTS_DIR = os.path.join(BASE_DIR, "results")
 RESULTS_DIR_ANNUAL = RESULTS_DIR
@@ -22,6 +25,11 @@ RESULTS_DIR_QUARTERLY = os.path.join(BASE_DIR, "results_quarterly")
 # ---------------------------------------------------------------------------
 MAX_DEV_LAG = 10
 MAX_ACCIDENT_YEAR = 10
+# Back-test valuation year (RESERVING_VALUATION_YEAR=I; see data_prep.prepare_data).  Read here as well, at import
+# time, so that joblib/loky worker processes (main.py --n-jobs > 1), which re-import this module, see the same
+# valuation year as the parent: without it the workers silently evaluated at year 10 (found 9 Nov 2026).
+if os.environ.get("RESERVING_VALUATION_YEAR"):
+    MAX_ACCIDENT_YEAR = int(os.environ["RESERVING_VALUATION_YEAR"])
 RANDOM_STATE = 42
 
 # Track whether we're in quarterly mode
@@ -46,7 +54,7 @@ def set_quarterly_mode(quarterly=True):
     else:
         cfg.MAX_DEV_LAG = 10
         cfg.MAX_ACCIDENT_YEAR = 10
-        cfg.DATA_DIR = os.path.join(cfg.BASE_DIR, "data", "converted")
+        cfg.DATA_DIR = cfg.DATA_DIR_ANNUAL
         cfg.RESULTS_DIR = cfg.RESULTS_DIR_ANNUAL
 
 

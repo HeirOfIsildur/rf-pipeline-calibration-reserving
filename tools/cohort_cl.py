@@ -49,7 +49,7 @@ def load():
     tpath = os.path.join(DATA, "transactions_individual.csv")
     have = set(pd.read_csv(tpath, nrows=0).columns)
     cols = [c for c in ("claim_no", "accident_year", "dev_lag", "payment_size", "payment_inflated") if c in have]
-    txn = pd.read_csv(tpath, usecols=cols)   # payment_inflated is absent from the public illustrative dataset
+    txn = pd.read_csv(tpath, usecols=cols)   # payment_inflated is absent from the public synthetic dataset
     txn = txn.merge(claims[["claim_no", "report_dy", "ibnr_flag"]], on="claim_no", how="left")
     return claims, txn
 

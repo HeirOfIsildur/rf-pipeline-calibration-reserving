@@ -34,7 +34,11 @@ from src.models import (
 )
 from src import corrections
 from src import models as models_mod
-from src.feature_engineering import horizon_shifted_features
+from src.feature_engineering import horizon_shifted_features, MASK_TYPE_UNPAID, UNSPEC_AS_MATERIAL
+
+# calibration groups by claim type; with RESERVING_MASK_TYPE_UNPAID=1 the valuation-time type ('Unknown' for cells
+# without a prior payment), see feature_engineering.mask_type_unpaid
+CT_COL = "calib_type" if (MASK_TYPE_UNPAID or UNSPEC_AS_MATERIAL) else "claim_type"
 
 PRED_COLS = ["claim_no", "accident_year", "dev_lag", "true_incremental_payment"]
 
@@ -219,14 +223,14 @@ def _run_per_dy(
         )
 
         # Extract claim_types for per-type calibration
-        ct_train = train_data["claim_type"].values if has_claim_type else None
+        ct_train = train_data[CT_COL].values if has_claim_type else None
         ct_val = (
-            val_data["claim_type"].values
+            val_data[CT_COL].values
             if has_claim_type and len(val_data) > 0
             else None
         )
         ct_test = (
-            test_data["claim_type"].values
+            test_data[CT_COL].values
             if has_claim_type and len(test_data) > 0
             else None
         )
@@ -531,9 +535,9 @@ def _run_multi_step(
         X_val = val_data[feat_cols].values if len(val_data) > 0 else X_train[:0]
         y_val = val_data["incremental_payment"].values if len(val_data) > 0 else y_train[:0]
 
-        ct_train = train_data["claim_type"].values if has_claim_type else None
-        ct_val = val_data["claim_type"].values if has_claim_type and len(val_data) > 0 else None
-        ct_test = test_data["claim_type"].values if has_claim_type and len(test_data) > 0 else None
+        ct_train = train_data[CT_COL].values if has_claim_type else None
+        ct_val = val_data[CT_COL].values if has_claim_type and len(val_data) > 0 else None
+        ct_test = test_data[CT_COL].values if has_claim_type and len(test_data) > 0 else None
 
         if len(val_data) > 10:
             try:
@@ -575,7 +579,7 @@ def _run_multi_step(
         val_data = df_h[base_val & ~base_train & usable]
         X_val = val_data[feat_cols].values if len(val_data) > 0 else X_train[:0]
         y_val = val_data["incremental_payment"].values if len(val_data) > 0 else y_train[:0]
-        ct_val = val_data["claim_type"].values if has_claim_type and len(val_data) > 0 else None
+        ct_val = val_data[CT_COL].values if has_claim_type and len(val_data) > 0 else None
         try:
             X_full = np.vstack([X_train, X_val]) if len(X_val) else X_train
             y_full = np.concatenate([y_train, y_val]) if len(y_val) else y_train
@@ -719,10 +723,10 @@ def _run_single_model(
     y_val = val_data["incremental_payment"].values
 
     # Extract claim_types for per-type calibration
-    ct_train = train_data["claim_type"].values if has_claim_type else None
-    ct_val = val_data["claim_type"].values if has_claim_type else None
+    ct_train = train_data[CT_COL].values if has_claim_type else None
+    ct_val = val_data[CT_COL].values if has_claim_type else None
     ct_test = (
-        test_data["claim_type"].values
+        test_data[CT_COL].values
         if has_claim_type and len(test_data) > 0
         else None
     )
@@ -762,7 +766,7 @@ def _run_single_model(
         val_data = val_only
         X_val = val_data[feat_cols].values if len(val_data) > 0 else X_train[:0]
         y_val = val_data["incremental_payment"].values if len(val_data) > 0 else y_train[:0]
-        ct_val = val_data["claim_type"].values if (ct_train is not None and len(val_data) > 0) else None
+        ct_val = val_data[CT_COL].values if (ct_train is not None and len(val_data) > 0) else None
     X_full = np.vstack([X_train, X_val])
     y_full = np.concatenate([y_train, y_val])
     ct_full = (
